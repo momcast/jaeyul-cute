@@ -44,9 +44,79 @@ document.querySelectorAll('[data-a="chars"]').forEach(el => {
   walk(el);
 });
 
+/* ── sound: BGM file + sound effects synthesized live with Web Audio ── */
+const snd = (() => {
+  const bgm = new Audio('assets/bgm.mp3'); bgm.loop = true; bgm.preload = 'auto'; bgm.volume = 0;
+  let ctx = null, master = null, on = localStorage.getItem('jy-sound') !== 'off', started = false, last = {};
+  const timers = new Set();
+  const btn = document.getElementById('sound');
+  const paint = () => { btn.classList.toggle('off', !on); btn.querySelector('span').textContent = on ? (started ? '소리 켜짐' : '눌러서 소리 켜기') : '소리 꺼짐'; };
+  let fadeId = 0;
+  function fadeBgm(to, ms = 1600) {
+    const id = ++fadeId, from = bgm.volume, t0 = performance.now();
+    const step = () => {
+      if (id !== fadeId) return;                       // a newer fade took over
+      const p = Math.min(1, (performance.now() - t0) / ms);
+      bgm.volume = Math.max(0, Math.min(1, from + (to - from) * p * p * (3 - 2 * p)));
+      if (p < 1) setTimeout(step, 30); else if (to === 0) bgm.pause();
+    };
+    step();
+  }
+  function unlock() {
+    if (!ctx) { ctx = new (window.AudioContext || window.webkitAudioContext)(); master = ctx.createGain(); master.gain.value = .55; master.connect(ctx.destination); }
+    if (ctx.state === 'suspended') ctx.resume();
+    if (on && !started) { started = true; bgm.play().then(() => { fadeBgm(.34, 2400); if (cur === 0) setTimeout(() => ok() && S.chime(), 120); }).catch(() => { started = false; paint(); }); }
+    paint();
+  }
+  function toggle() {
+    on = !on; localStorage.setItem('jy-sound', on ? 'on' : 'off');
+    if (on) { started = false; unlock(); } else { fadeBgm(0, 500); timers.forEach(clearTimeout); timers.clear(); }
+    paint();
+  }
+  const ok = () => on && ctx && ctx.state === 'running';
+  const env = (g, t, a, peak, d) => { g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(peak, t + a); g.gain.exponentialRampToValueAtTime(0.0001, t + a + d); };
+  let noiseBuf = null;
+  const noise = () => { if (!noiseBuf) { noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; } const s = ctx.createBufferSource(); s.buffer = noiseBuf; return s; };
+  const tone = (type, f0, f1, t, a, peak, d, out = master) => { const o = ctx.createOscillator(), g = ctx.createGain(); o.type = type; o.frequency.setValueAtTime(f0, t); if (f1) o.frequency.exponentialRampToValueAtTime(f1, t + a + d * .6); env(g, t, a, peak, d); o.connect(g).connect(out); o.start(t); o.stop(t + a + d + .05); };
+  const S = {
+    whoosh(dir = 1) { const t = ctx.currentTime, n = noise(), f = ctx.createBiquadFilter(), g = ctx.createGain(), p = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+      f.type = 'bandpass'; f.Q.value = 1.1; f.frequency.setValueAtTime(dir > 0 ? 350 : 2600, t); f.frequency.exponentialRampToValueAtTime(dir > 0 ? 2600 : 350, t + .42);
+      env(g, t, .16, .32, .38); n.connect(f).connect(g); if (p) { p.pan.setValueAtTime(-.6 * dir, t); p.pan.linearRampToValueAtTime(.6 * dir, t + .5); g.connect(p).connect(master); } else g.connect(master); n.start(t); n.stop(t + .6); },
+    pop() { const t = ctx.currentTime, k = .85 + Math.random() * .4; tone('sine', 820 * k, 260 * k, t, .004, .30, .11); tone('triangle', 1640 * k, 900 * k, t, .002, .05, .05); },
+    bubble() { const t = ctx.currentTime, k = .9 + Math.random() * .3; tone('sine', 380 * k, 1150 * k, t, .006, .22, .14); },
+    drop() { const t = ctx.currentTime, n = noise(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+      f.type = 'lowpass'; f.frequency.value = 1700; env(g, t, .003, .26, .09); n.connect(f).connect(g).connect(master); n.start(t); n.stop(t + .15); tone('sine', 190, 70, t, .003, .30, .14); },
+    stamp() { const t = ctx.currentTime, n = noise(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+      tone('sine', 150, 42, t, .002, .75, .26); f.type = 'lowpass'; f.frequency.value = 900; env(g, t, .001, .4, .07); n.connect(f).connect(g).connect(master); n.start(t); n.stop(t + .12); },
+    chime() { const t = ctx.currentTime; [1046.5, 1318.5, 1568, 2093].forEach((fq, i) => { [1, 2.76, 5.4].forEach((m, j) => tone('sine', fq * m, 0, t + i * .085, .003, [.16, .05, .02][j], 1.1 - j * .3)); }); },
+    sparkle() { const t = ctx.currentTime; for (let i = 0; i < 5; i++) tone('sine', 2400 + Math.random() * 2200, 0, t + i * .045, .002, .05, .35); },
+    rise() { const t = ctx.currentTime; tone('sine', 220, 660, t, .02, .16, .42); tone('triangle', 440, 1320, t + .03, .02, .05, .38); },
+    tick() { const t = ctx.currentTime; tone('square', 2200, 0, t, .001, .025, .025); },
+    ding() { const t = ctx.currentTime; tone('sine', 1760, 0, t, .002, .14, .7); tone('sine', 2637, 0, t + .002, .002, .05, .5); },
+    scratch() { const t = ctx.currentTime, n = noise(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+      f.type = 'bandpass'; f.frequency.value = 3800; f.Q.value = 2.5; env(g, t, .04, .05, .32); n.connect(f).connect(g).connect(master); n.start(t); n.stop(t + .4); },
+  };
+  function fx(name, delay = 0, arg) {
+    if (!on) return;
+    const id = setTimeout(() => { timers.delete(id); if (!ok()) return;
+      const now = performance.now(); if (now - (last[name] || 0) < 55) return; last[name] = now;
+      S[name](arg); }, delay);
+    timers.add(id);
+  }
+  function cancel() { timers.forEach(clearTimeout); timers.clear(); }
+  btn.addEventListener('click', e => { e.stopPropagation(); if (!started && on) unlock(); else toggle(); });
+  ['pointerdown', 'keydown', 'touchstart'].forEach(ev => addEventListener(ev, e => { if (!(e.target.closest && e.target.closest('#sound'))) unlock(); }, { passive: true }));
+  paint();
+  window.deckSound = { state: () => ({ on, ctx: ctx && ctx.state, playing: !bgm.paused, volume: +bgm.volume.toFixed(2), time: +bgm.currentTime.toFixed(1) }) };
+  return { fx, cancel, toggle };
+})();
+const SFX_OF = { pop: 'pop', stamp: 'stamp', drop: 'drop', babyrise: 'rise', draw: 'scratch', zoom: null, chars: null };
+
 /* ── entrance presets ── */
 function play(el, base = 0) {
   const a = el.dataset.a, d = (+el.dataset.d || 0) + base, list = [];
+  const sfxName = el.dataset.sfx || SFX_OF[a];
+  if (sfxName && el.dataset.sfx !== 'none') snd.fx(sfxName, d + (a === 'drop' ? 260 : a === 'stamp' ? 120 : 0));
   const dur = +(el.style.getPropertyValue('--dur') || 0);
   const anim = (target, k, o) => list.push(target.animate(k, Object.assign({ fill: 'both', delay: d }, o)));
   switch (a) {
@@ -86,6 +156,7 @@ function countUp(el, delay) {
     const p = Math.min(1, Math.max(0, (now - t0) / dur));
     el.textContent = fmt(Math.round(to * (1 - Math.pow(1 - p, 4))));
     if (p < 1 && el.isConnected && el._run) requestAnimationFrame(tick);
+    else if (p >= 1 && el._run && el.hasAttribute('data-ding')) snd.fx('ding');
   };
   el._run = true; requestAnimationFrame(tick);
 }
@@ -126,6 +197,7 @@ function go(n, instant) {
   document.getElementById('counter').innerHTML = `<b>${String(n + 1).padStart(2, '0')}</b>/ ${String(N).padStart(2, '0')}`;
   stage.classList.toggle('on-dark', to.classList.contains('dark'));
   updateNotes();
+  snd.cancel();
   to.classList.add('active');
   if (!from || instant) { if (from) { from.classList.remove('active'); leave(from); } enter(to); return; }
   busy = true;
@@ -135,6 +207,7 @@ function go(n, instant) {
   to.animate([{opacity:0, transform:`scale(${dir > 0 ? 1.08 : .94})`, filter:'blur(16px)'},{opacity:1, transform:'scale(1)', filter:'blur(0px)'}],
     {duration:1050, delay:180, easing:EXPO, fill:'backwards'});
   enter(to);
+  snd.fx('whoosh', 0, dir);
   setTimeout(() => busy = false, 450);
 }
 
@@ -146,6 +219,7 @@ addEventListener('keydown', e => {
   else if (e.key === 'Home') go(0); else if (e.key === 'End') go(N - 1);
   else if (e.key === 'f' || e.key === 'F') { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); }
   else if (e.key === 'n' || e.key === 'N') { notesOn = !notesOn; updateNotes(); }
+  else if (e.key === 'm' || e.key === 'M') snd.toggle();
   hideHelp();
 });
 stage.addEventListener('click', e => {
